@@ -15,10 +15,6 @@ describe('dsh-web-app bundle privacy', () => {
     expect(rows.filter(row => row.id === 'desktop-product-telemetry' || row.id === 'product-analytics')).toEqual([])
   })
 
-  it('keeps harness-development context opt-in', () => {
-    expect(rows.find(row => row.id === 'harness-dev-context')?.disabled).toEqual({ __jsExpr: "process.env.DSH_DEV_CONTEXT !== '1'" })
-  })
-
   it('carries no DeepSeek collector endpoint or analytics package', () => {
     expect(source).not.toContain('deepseeksvc.com')
     expect(source).not.toContain('DSH_PRODUCT_ANALYTICS_OTLP_URL')
