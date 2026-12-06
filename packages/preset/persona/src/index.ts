@@ -28,8 +28,9 @@ export interface Config {
    */
   prefix: string
   /**
-   * Persona suffix template rendered after first-party guidance. Omitted or empty
-   * text shadows the deployment suffix away; interpolation is strict.
+   * Persona suffix template rendered after first-party guidance. When omitted,
+   * the deployment or outer-scope suffix is inherited; an explicit empty string
+   * shadows it away. Interpolation is strict.
    */
   suffix?: string
   /** Make the prefix the complete system prompt, suppressing the suffix and every other section. */
@@ -41,7 +42,7 @@ export interface Config {
 /** Runtime schema for the persona row. */
 export const Config: z<Config> = z.object({
   prefix: z.string().required(),
-  suffix: z.string().default(''),
+  suffix: z.string(),
   complete: z.boolean().default(false),
   includeRuntimeContext: z.boolean().default(true),
 })
@@ -58,10 +59,12 @@ export function apply(ctx: Context, config: Config): void {
     text: config.prefix,
     complete: config.complete ?? false,
   })
-  ctx.systemPrompt.section({
-    name: PERSONA_SUFFIX_SECTION,
-    order: ctx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_SUFFIX'),
-    text: config.suffix ?? '',
-  })
+  if (config.suffix !== undefined) {
+    ctx.systemPrompt.section({
+      name: PERSONA_SUFFIX_SECTION,
+      order: ctx.systemPrompt.getSectionOrder('DEPLOYMENT_PERSONA_SUFFIX'),
+      text: config.suffix,
+    })
+  }
   if (!(config.includeRuntimeContext ?? true)) ctx.systemPrompt.suppressRuntimeContext()
 }

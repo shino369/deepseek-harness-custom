@@ -50,14 +50,29 @@ describe('the persona row', () => {
     }
   })
 
-  it.each([{}, { suffix: '' }])('shadows the default environment with an omitted or empty value: %j', async (environment) => {
+  it('inherits the deployment suffix when suffix is omitted', async () => {
+    const ctx = new Context()
+    try {
+      await ctx.plugin(SessionProjectionRegistry)
+      await ctx.plugin(SystemPrompt, { personaSuffix: 'Global workspace.' })
+      const key: ScopeKey = { agent: 'inherited-environment' }
+      const scope = createScope(ctx, key)
+      await scope.ctx.plugin(Persona, { prefix: 'Preset.' })
+      expect(renderPrompt(await ctx.systemPrompt.assemble({ scope: key }))).toContain('Global workspace.')
+      expect((await ctx.systemPrompt.assemble({ scope: key })).sections.find(section => section.name === PERSONA_SUFFIX_SECTION)?.text).toBe('Global workspace.')
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('shadows the default environment with an explicit empty suffix', async () => {
     const ctx = new Context()
     try {
       await ctx.plugin(SessionProjectionRegistry)
       await ctx.plugin(SystemPrompt, { personaSuffix: 'Global workspace.' })
       const key: ScopeKey = { agent: 'empty-environment' }
       const scope = createScope(ctx, key)
-      await scope.ctx.plugin(Persona, { prefix: 'Preset.', ...environment })
+      await scope.ctx.plugin(Persona, { prefix: 'Preset.', suffix: '' })
       expect(renderPrompt(await ctx.systemPrompt.assemble({ scope: key }))).not.toContain('Global workspace.')
       expect((await ctx.systemPrompt.assemble({ scope: key })).sections.find(section => section.name === PERSONA_SUFFIX_SECTION)?.text).toBe('')
     } finally {
