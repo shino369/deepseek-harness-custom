@@ -39,6 +39,7 @@ import {
   selectHookGroups,
   type HookOutput,
   type MergedHookOutcome,
+  type RunHookOptions,
 } from '@deepseek-ai/dsh-hook-protocol'
 // Pulls in the declaration-merged subagent events and the identity pairing their
 // start/end edges.
@@ -172,6 +173,10 @@ export function apply(ctx: Context, config: Config): void {
       for (const hook of group.hooks) {
         const handlerId = nextHandlerId(point)
         const session = opts.agent?.session
+        const sandboxPolicyService = ctx.get('sandboxPolicy') as
+          | { resolve(input?: { session?: Agent['session'] }): RunHookOptions['sandboxPolicy'] }
+          | undefined
+        const sandboxPolicy = session ? sandboxPolicyService?.resolve({ session }) : undefined
         if (session && opts.turn !== undefined) {
           appendHookInvoked(session, {
             turn: opts.turn, point, dialect: 'claude-code', handlerId,
@@ -183,6 +188,7 @@ export function apply(ctx: Context, config: Config): void {
           defaultTimeoutMs,
           ...hookEnv ? { env: hookEnv } : {},
           ...workdir !== undefined ? { cwd: workdir } : {},
+          ...sandboxPolicy !== undefined ? { sandboxPolicy } : {},
           signal: opts.signal,
           trailingNewline: true,
           // Discard a `hookSpecificOutput` block whose `hookEventName` names a
