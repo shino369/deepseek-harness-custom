@@ -132,6 +132,15 @@ export function apply(ctx: Context, config: Config): void {
   // handle unregisters the agent. Every retained entry relies on that paired
   // end; a producer that can omit it must provide another release edge.
   const subagentChildren = new Map<SubagentRunId, Agent>()
+  const lastAssistantText = new Map<string, string>()
+  ctx.on('session/event', (session, event) => {
+    if (event.type === 'assistant/message') {
+      lastAssistantText.set(session.header.id, extractTextContent(event.data.message.content))
+    }
+  })
+  ctx.on('session/disposed', (session) => {
+    lastAssistantText.delete(session.header.id)
+  })
   ctx.effect(() => () => detached.drain(), 'hooks-claude-code: drain detached hook runs')
 
   /**
@@ -282,7 +291,7 @@ export function apply(ctx: Context, config: Config): void {
   // machine observe pending input and run another step.
   // TODO(stop-loop-guard): cap consecutive forced continuations; hooks must self-limit meanwhile.
   ctx.on('agent/turn-stopping', async ({ agent, turn, signal }): Promise<void> => {
-    const merged = await runPoint('Stop', '', stopPayload(agent), { agent, turn, signal })
+    const merged = await runPoint('Stop', '', stopPayload(agent, lastAssistantText.get(agent.session.header.id)), { agent, turn, signal })
     if (merged.decision === 'deny') {
       // A blocking Stop hook forces continuation.
       const text = merged.reason ?? 'continue: blocked by Stop hook'
@@ -350,8 +359,12 @@ function preToolPayload(exec: ToolExecution): Record<string, unknown> {
 function postToolPayload(exec: ToolExecution, result: ToolExecutionResult): Record<string, unknown> {
   return { ...base(exec.agent, 'PostToolUse'), tool_name: exec.name, tool_input: exec.arguments, tool_use_id: exec.callId, tool_response: extractTextContent(result.content) }
 }
-function stopPayload(agent: Agent): Record<string, unknown> {
-  return { ...base(agent, 'Stop'), stop_hook_active: false }
+function stopPayload(agent: Agent, lastAssistantMessage?: string): Record<string, unknown> {
+  return {
+    ...base(agent, 'Stop'),
+    stop_hook_active: false,
+    ...lastAssistantMessage !== undefined ? { last_assistant_message: lastAssistantMessage } : {},
+  }
 }
 /**
  * Build a SubagentStart/SubagentStop payload from the CC base (the child's

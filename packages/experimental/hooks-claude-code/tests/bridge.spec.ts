@@ -477,4 +477,32 @@ describe('hooks-claude-code bridge — load resilience', () => {
     expect(unwrapped.inject).toEqual(['shell', 'agents', 'workingDirectory'])
     expect(typeof unwrapped.apply).toBe('function')
   })
+
+  it('passes last_assistant_message on Stop and clears cached text on session/disposed', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dsh-hooks-claude-'))
+    dirs.push(dir)
+    const dump = join(dir, 'stop-stdin.json')
+    const hook = join(dir, 'capture.sh')
+    writeFileSync(hook, `#!/usr/bin/env bash\ncat > "${dump.replaceAll('\\', '/')}"\n`)
+    chmodSync(hook, 0o755)
+    writeFileSync(join(dir, 'hooks.json'), JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: 'command', command: hook }] }] } }))
+
+    const adapter = new MockAdapter([textResponse('おはよう、おじさん！')])
+    const ctx = await harness(dir, adapter)
+    const agent = await ctx.agentLoop.create(brandString<SessionId>('stop-msg-1'), { provider: 'mock', model: 'mock' })
+    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'hi' }], source: { kind: 'user' } }))
+    await waitForIdle(ctx, agent)
+
+    const received = JSON.parse(readFileSync(dump, 'utf8')) as Record<string, unknown>
+    expect(received.hook_event_name).toBe('Stop')
+    expect(received.last_assistant_message).toBe('おはよう、おじさん！')
+
+    // Clearing the session removes cached text so a subsequent Stop without a new assistant message omits the field.
+    ctx.emit('session/disposed', agent.session)
+    const agent2 = await ctx.agentLoop.create(brandString<SessionId>('stop-msg-2'), { provider: 'mock', model: 'mock' })
+    await ctx.serial('agent/turn-stopping', { agent: agent2, turn: 1, signal: new AbortController().signal })
+    const received2 = JSON.parse(readFileSync(dump, 'utf8')) as Record<string, unknown>
+    expect(received2.hook_event_name).toBe('Stop')
+    expect('last_assistant_message' in received2).toBe(false)
+  })
 })
