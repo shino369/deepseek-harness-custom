@@ -1,4 +1,11 @@
-# DeepSeek Harness
+# DeepSeek Harness Custom
+
+Custom version for [kyoten](https://github.com/shino369/kyoten) and [echan](https://github.com/shino369/echan)
+
+- removed all telemetry
+- fixed dsh-hooks-claude-code, allow sending postTool hook / stop hook payload so that the voice hook can work normally
+
+----
 
 English | [中文](README.zh.md)
 
