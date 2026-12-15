@@ -133,14 +133,21 @@ export function apply(ctx: Context, config: Config): void {
   // handle unregisters the agent. Every retained entry relies on that paired
   // end; a producer that can omit it must provide another release edge.
   const subagentChildren = new Map<SubagentRunId, Agent>()
-  const lastAssistantText = new Map<string, string>()
+  // The newest assistant message per session: its visible text and the tool
+  // calls it requested. Stop reads the text; PostToolUse reads it only when the
+  // call belongs to that message, so an older text never becomes a progress note.
+  const lastAssistant = new Map<string, { text: string; callIds: ReadonlySet<string> }>()
   ctx.on('session/event', (session, event) => {
     if (event.type === 'assistant/message') {
-      lastAssistantText.set(session.header.id, extractTextContent(event.data.message.content))
+      const content = event.data.message.content
+      lastAssistant.set(session.header.id, {
+        text: extractTextContent(content),
+        callIds: new Set<string>(content.flatMap(block => block.type === 'tool-call' ? [block.id] : [])),
+      })
     }
   })
   ctx.on('session/disposed', (session) => {
-    lastAssistantText.delete(session.header.id)
+    lastAssistant.delete(session.header.id)
   })
   ctx.effect(() => () => detached.drain(), 'hooks-claude-code: drain detached hook runs')
 
@@ -270,7 +277,8 @@ export function apply(ctx: Context, config: Config): void {
   // --- PostToolUse → PostToolDecision. Matcher subject is the tool name. ---
   ctx.on('tools/post-execute', async (exec, result, next): Promise<PostToolDecision> => {
     const turn = lastTurn(ctx, exec.agent)
-    const merged = await runPoint('PostToolUse', exec.name, postToolPayload(exec, result), { ...exec.agent ? { agent: exec.agent } : {}, turn, signal: exec.signal })
+    const assistant = exec.agent === undefined ? undefined : lastAssistant.get(exec.agent.session.header.id)
+    const merged = await runPoint('PostToolUse', exec.name, postToolPayload(exec, result, progressText(assistant, exec)), { ...exec.agent ? { agent: exec.agent } : {}, turn, signal: exec.signal })
     const context = contextFrom(merged)
     if (merged.decision === 'deny') {
       return {
@@ -297,7 +305,7 @@ export function apply(ctx: Context, config: Config): void {
   // machine observe pending input and run another step.
   // TODO(stop-loop-guard): cap consecutive forced continuations; hooks must self-limit meanwhile.
   ctx.on('agent/turn-stopping', async ({ agent, turn, signal }): Promise<void> => {
-    const merged = await runPoint('Stop', '', stopPayload(agent, lastAssistantText.get(agent.session.header.id)), { agent, turn, signal })
+    const merged = await runPoint('Stop', '', stopPayload(agent, lastAssistant.get(agent.session.header.id)?.text), { agent, turn, signal })
     if (merged.decision === 'deny') {
       // A blocking Stop hook forces continuation.
       const text = merged.reason ?? 'continue: blocked by Stop hook'
@@ -362,8 +370,26 @@ function promptPayload(agent: Agent, content: ContentBlock[]): Record<string, un
 function preToolPayload(exec: ToolExecution): Record<string, unknown> {
   return { ...base(exec.agent, 'PreToolUse'), tool_name: exec.name, tool_input: exec.arguments, tool_use_id: exec.callId }
 }
-function postToolPayload(exec: ToolExecution, result: ToolExecutionResult): Record<string, unknown> {
-  return { ...base(exec.agent, 'PostToolUse'), tool_name: exec.name, tool_input: exec.arguments, tool_use_id: exec.callId, tool_response: extractTextContent(result.content) }
+/** The text of the assistant message that requested this call, or undefined when that message had none. */
+function progressText(
+  assistant: { text: string; callIds: ReadonlySet<string> } | undefined,
+  exec: ToolExecution,
+): string | undefined {
+  if (assistant === undefined || assistant.text.trim() === '') return undefined
+  return assistant.callIds.has(exec.callId) || assistant.callIds.has(exec.rootCallId)
+    ? assistant.text
+    : undefined
+}
+
+function postToolPayload(exec: ToolExecution, result: ToolExecutionResult, lastAssistantMessage?: string): Record<string, unknown> {
+  return {
+    ...base(exec.agent, 'PostToolUse'),
+    tool_name: exec.name,
+    tool_input: exec.arguments,
+    tool_use_id: exec.callId,
+    tool_response: extractTextContent(result.content),
+    ...lastAssistantMessage !== undefined ? { last_assistant_message: lastAssistantMessage } : {},
+  }
 }
 function stopPayload(agent: Agent, lastAssistantMessage?: string): Record<string, unknown> {
   return {
