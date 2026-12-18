@@ -136,11 +136,18 @@ export function apply(ctx: Context, config: Config): void {
   // The newest assistant message per session: its visible text and the tool
   // calls it requested. Stop reads the text; PostToolUse reads it only when the
   // call belongs to that message, so an older text never becomes a progress note.
-  const lastAssistant = new Map<string, { text: string; callIds: ReadonlySet<string> }>()
+  const profile = ctx.get('profileContext') as { name: string } | undefined
+  const lastAssistant = new Map<string, {
+    text: string
+    callIds: ReadonlySet<string>
+    route: { model: string; provider: string; profile?: string }
+  }>()
   ctx.on('session/event', (session, event) => {
     if (event.type === 'assistant/message') {
       const content = event.data.message.content
+      const { model, provider } = event.data.message.source
       lastAssistant.set(session.header.id, {
+        route: { model, provider, ...profile ? { profile: profile.name } : {} },
         text: extractTextContent(content),
         callIds: new Set<string>(content.flatMap(block => block.type === 'tool-call' ? [block.id] : [])),
       })
@@ -169,6 +176,10 @@ export function apply(ctx: Context, config: Config): void {
     const groups = selectHookGroups(parsed[point], matchQuery, 'claude-code')
     if (groups.length === 0) return mergeHookOutputs([])
     const outputs: HookOutput[] = []
+    // Keep the generating route paired with its text even if the next step switches models.
+    const route = opts.agent && payload.last_assistant_message !== undefined
+      ? lastAssistant.get(opts.agent.session.header.id)?.route
+      : undefined
     const workdir = opts.agent === undefined ? undefined
       : opts.directory === 'committed' ? ctx.workingDirectory.get(opts.agent.session)
         : await ctx.workingDirectory.ensure(opts.agent, opts.signal)
@@ -191,7 +202,7 @@ export function apply(ctx: Context, config: Config): void {
           })
         }
         const { output, durationMs } = await runHook(ctx.shell, hook, {
-          payload: { ...payload, cwd: workdir ?? process.cwd() },
+          payload: { ...payload, ...route ? { dsh_model: route } : {}, cwd: workdir ?? process.cwd() },
           defaultTimeoutMs,
           ...hookEnv ? { env: hookEnv } : {},
           ...workdir !== undefined ? { cwd: workdir } : {},

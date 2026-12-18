@@ -278,6 +278,7 @@ describe('hooks-claude-code bridge — PostToolUse', () => {
     const received = JSON.parse(readFileSync(dump, 'utf8')) as Record<string, unknown>
     expect(received.hook_event_name).toBe('PostToolUse')
     expect(received.last_assistant_message).toBe('おじさん、いま調べてくるね')
+    expect(received.dsh_model).toEqual({ provider: 'mock', model: 'mock' })
   })
 
   it('omits last_assistant_message when the assistant message that requested the tool call has no text', async () => {
@@ -540,6 +541,7 @@ describe('hooks-claude-code bridge — load resilience', () => {
     const received = JSON.parse(readFileSync(dump, 'utf8')) as Record<string, unknown>
     expect(received.hook_event_name).toBe('Stop')
     expect(received.last_assistant_message).toBe('おはよう、おじさん！')
+    expect(received.dsh_model).toEqual({ provider: 'mock', model: 'mock' })
 
     // Clearing the session removes cached text so a subsequent Stop without a new assistant message omits the field.
     ctx.emit('session/disposed', agent.session)
@@ -548,5 +550,6 @@ describe('hooks-claude-code bridge — load resilience', () => {
     const received2 = JSON.parse(readFileSync(dump, 'utf8')) as Record<string, unknown>
     expect(received2.hook_event_name).toBe('Stop')
     expect('last_assistant_message' in received2).toBe(false)
+    expect(received2).not.toHaveProperty('dsh_model')
   })
 })
