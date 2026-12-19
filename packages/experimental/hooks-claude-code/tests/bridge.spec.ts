@@ -258,51 +258,6 @@ describe('hooks-claude-code bridge — PostToolUse', () => {
     expect(ctxMsg?.type === 'user/message' && ctxMsg.data.content.some(b => b.type === 'text' && b.text.includes('tool was slow'))).toBe(true)
   })
 
-  it('passes the assistant message text that requested the tool call as last_assistant_message', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'dsh-hooks-claude-'))
-    dirs.push(dir)
-    const dump = join(dir, 'post-stdin.json')
-    const hookPath = join(dir, 'capture.sh')
-    writeFileSync(hookPath, `#!/usr/bin/env bash\ncat > "${dump.replaceAll('\\', '/')}"\n`)
-    chmodSync(hookPath, 0o755)
-    const hook = hookPath.replaceAll('\\', '/')
-    writeFileSync(join(dir, 'hooks.json'), JSON.stringify({ hooks: { PostToolUse: [{ hooks: [{ type: 'command', command: hook }] }] } }))
-
-    const adapter = new MockAdapter([toolCallResponse('c1', 'echo', {}, 'おじさん、いま調べてくるね'), textResponse('done')])
-    const ctx = await harness(dir, adapter)
-    ctx.tools.register(defineContentToolFixture({ name: 'echo', description: 'e', parameters: {}, async execute() { return [{ type: 'text', text: 'ok' }] } }))
-    const agent = await ctx.agentLoop.create(brandString<SessionId>('dsh-progress-1'), { provider: 'mock', model: 'mock' })
-    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'go' }], source: { kind: 'user' } }))
-    await waitForIdle(ctx, agent)
-
-    const received = JSON.parse(readFileSync(dump, 'utf8')) as Record<string, unknown>
-    expect(received.hook_event_name).toBe('PostToolUse')
-    expect(received.last_assistant_message).toBe('おじさん、いま調べてくるね')
-    expect(received.dsh_model).toEqual({ provider: 'mock', model: 'mock' })
-  })
-
-  it('omits last_assistant_message when the assistant message that requested the tool call has no text', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'dsh-hooks-claude-'))
-    dirs.push(dir)
-    const dump = join(dir, 'post-stdin.json')
-    const hookPath = join(dir, 'capture.sh')
-    writeFileSync(hookPath, `#!/usr/bin/env bash\ncat > "${dump.replaceAll('\\', '/')}"\n`)
-    chmodSync(hookPath, 0o755)
-    const hook = hookPath.replaceAll('\\', '/')
-    writeFileSync(join(dir, 'hooks.json'), JSON.stringify({ hooks: { PostToolUse: [{ hooks: [{ type: 'command', command: hook }] }] } }))
-
-    const adapter = new MockAdapter([toolCallResponse('c1', 'echo', {}), textResponse('done')])
-    const ctx = await harness(dir, adapter)
-    ctx.tools.register(defineContentToolFixture({ name: 'echo', description: 'e', parameters: {}, async execute() { return [{ type: 'text', text: 'ok' }] } }))
-    const agent = await ctx.agentLoop.create(brandString<SessionId>('dsh-progress-2'), { provider: 'mock', model: 'mock' })
-    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'go' }], source: { kind: 'user' } }))
-    await waitForIdle(ctx, agent)
-
-    const received = JSON.parse(readFileSync(dump, 'utf8')) as Record<string, unknown>
-    expect(received.hook_event_name).toBe('PostToolUse')
-    expect('last_assistant_message' in received).toBe(false)
-  })
-
   it('a PreToolUse permissionDecision:ask fails closed without an approval service', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'dsh-hooks-claude-'))
     dirs.push(dir)
@@ -521,35 +476,5 @@ describe('hooks-claude-code bridge — load resilience', () => {
     expect(unwrapped.name).toBe('hooks-claude-code')
     expect(unwrapped.inject).toEqual(['shell', 'agents', 'workingDirectory'])
     expect(typeof unwrapped.apply).toBe('function')
-  })
-
-  it('passes last_assistant_message on Stop and clears cached text on session/disposed', async () => {
-    const dir = mkdtempSync(join(tmpdir(), 'dsh-hooks-claude-'))
-    dirs.push(dir)
-    const dump = join(dir, 'stop-stdin.json')
-    const hook = join(dir, 'capture.sh')
-    writeFileSync(hook, `#!/usr/bin/env bash\ncat > "${dump.replaceAll('\\', '/')}"\n`)
-    chmodSync(hook, 0o755)
-    writeFileSync(join(dir, 'hooks.json'), JSON.stringify({ hooks: { Stop: [{ hooks: [{ type: 'command', command: hook }] }] } }))
-
-    const adapter = new MockAdapter([textResponse('おはよう、おじさん！')])
-    const ctx = await harness(dir, adapter)
-    const agent = await ctx.agentLoop.create(brandString<SessionId>('stop-msg-1'), { provider: 'mock', model: 'mock' })
-    agent.followup(createUserMessage({ content: [{ type: 'text', text: 'hi' }], source: { kind: 'user' } }))
-    await waitForIdle(ctx, agent)
-
-    const received = JSON.parse(readFileSync(dump, 'utf8')) as Record<string, unknown>
-    expect(received.hook_event_name).toBe('Stop')
-    expect(received.last_assistant_message).toBe('おはよう、おじさん！')
-    expect(received.dsh_model).toEqual({ provider: 'mock', model: 'mock' })
-
-    // Clearing the session removes cached text so a subsequent Stop without a new assistant message omits the field.
-    ctx.emit('session/disposed', agent.session)
-    const agent2 = await ctx.agentLoop.create(brandString<SessionId>('stop-msg-2'), { provider: 'mock', model: 'mock' })
-    await ctx.serial('agent/turn-stopping', { agent: agent2, turn: 1, signal: new AbortController().signal })
-    const received2 = JSON.parse(readFileSync(dump, 'utf8')) as Record<string, unknown>
-    expect(received2.hook_event_name).toBe('Stop')
-    expect('last_assistant_message' in received2).toBe(false)
-    expect(received2).not.toHaveProperty('dsh_model')
   })
 })

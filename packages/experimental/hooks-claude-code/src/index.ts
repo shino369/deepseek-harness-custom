@@ -39,7 +39,6 @@ import {
   selectHookGroups,
   type HookOutput,
   type MergedHookOutcome,
-  type RunHookOptions,
 } from '@deepseek-ai/dsh-hook-protocol'
 // Pulls in the declaration-merged subagent events and the identity pairing their
 // start/end edges.
@@ -133,29 +132,6 @@ export function apply(ctx: Context, config: Config): void {
   // handle unregisters the agent. Every retained entry relies on that paired
   // end; a producer that can omit it must provide another release edge.
   const subagentChildren = new Map<SubagentRunId, Agent>()
-  // The newest assistant message per session: its visible text and the tool
-  // calls it requested. Stop reads the text; PostToolUse reads it only when the
-  // call belongs to that message, so an older text never becomes a progress note.
-  const profile = ctx.get('profileContext') as { name: string } | undefined
-  const lastAssistant = new Map<string, {
-    text: string
-    callIds: ReadonlySet<string>
-    route: { model: string; provider: string; profile?: string }
-  }>()
-  ctx.on('session/event', (session, event) => {
-    if (event.type === 'assistant/message') {
-      const content = event.data.message.content
-      const { model, provider } = event.data.message.source
-      lastAssistant.set(session.header.id, {
-        route: { model, provider, ...profile ? { profile: profile.name } : {} },
-        text: extractTextContent(content),
-        callIds: new Set<string>(content.flatMap(block => block.type === 'tool-call' ? [block.id] : [])),
-      })
-    }
-  })
-  ctx.on('session/disposed', (session) => {
-    lastAssistant.delete(session.header.id)
-  })
   ctx.effect(() => () => detached.drain(), 'hooks-claude-code: drain detached hook runs')
 
   /**
@@ -176,10 +152,6 @@ export function apply(ctx: Context, config: Config): void {
     const groups = selectHookGroups(parsed[point], matchQuery, 'claude-code')
     if (groups.length === 0) return mergeHookOutputs([])
     const outputs: HookOutput[] = []
-    // Keep the generating route paired with its text even if the next step switches models.
-    const route = opts.agent && payload.last_assistant_message !== undefined
-      ? lastAssistant.get(opts.agent.session.header.id)?.route
-      : undefined
     const workdir = opts.agent === undefined ? undefined
       : opts.directory === 'committed' ? ctx.workingDirectory.get(opts.agent.session)
         : await ctx.workingDirectory.ensure(opts.agent, opts.signal)
@@ -191,10 +163,6 @@ export function apply(ctx: Context, config: Config): void {
       for (const hook of group.hooks) {
         const handlerId = nextHandlerId(point)
         const session = opts.agent?.session
-        const sandboxPolicyService = ctx.get('sandboxPolicy') as
-          | { resolve(input?: { session?: Agent['session'] }): RunHookOptions['sandboxPolicy'] }
-          | undefined
-        const sandboxPolicy = session ? sandboxPolicyService?.resolve({ session }) : undefined
         if (session && opts.turn !== undefined) {
           appendHookInvoked(session, {
             turn: opts.turn, point, dialect: 'claude-code', handlerId,
@@ -202,11 +170,10 @@ export function apply(ctx: Context, config: Config): void {
           })
         }
         const { output, durationMs } = await runHook(ctx.shell, hook, {
-          payload: { ...payload, ...route ? { dsh_model: route } : {}, cwd: workdir ?? process.cwd() },
+          payload: { ...payload, cwd: workdir ?? process.cwd() },
           defaultTimeoutMs,
           ...hookEnv ? { env: hookEnv } : {},
           ...workdir !== undefined ? { cwd: workdir } : {},
-          ...sandboxPolicy !== undefined ? { sandboxPolicy } : {},
           signal: opts.signal,
           trailingNewline: true,
           // Discard a `hookSpecificOutput` block whose `hookEventName` names a
@@ -288,8 +255,7 @@ export function apply(ctx: Context, config: Config): void {
   // --- PostToolUse → PostToolDecision. Matcher subject is the tool name. ---
   ctx.on('tools/post-execute', async (exec, result, next): Promise<PostToolDecision> => {
     const turn = lastTurn(ctx, exec.agent)
-    const assistant = exec.agent === undefined ? undefined : lastAssistant.get(exec.agent.session.header.id)
-    const merged = await runPoint('PostToolUse', exec.name, postToolPayload(exec, result, progressText(assistant, exec)), { ...exec.agent ? { agent: exec.agent } : {}, turn, signal: exec.signal })
+    const merged = await runPoint('PostToolUse', exec.name, postToolPayload(exec, result), { ...exec.agent ? { agent: exec.agent } : {}, turn, signal: exec.signal })
     const context = contextFrom(merged)
     if (merged.decision === 'deny') {
       return {
@@ -316,7 +282,7 @@ export function apply(ctx: Context, config: Config): void {
   // machine observe pending input and run another step.
   // TODO(stop-loop-guard): cap consecutive forced continuations; hooks must self-limit meanwhile.
   ctx.on('agent/turn-stopping', async ({ agent, turn, signal }): Promise<void> => {
-    const merged = await runPoint('Stop', '', stopPayload(agent, lastAssistant.get(agent.session.header.id)?.text), { agent, turn, signal })
+    const merged = await runPoint('Stop', '', stopPayload(agent), { agent, turn, signal })
     if (merged.decision === 'deny') {
       // A blocking Stop hook forces continuation.
       const text = merged.reason ?? 'continue: blocked by Stop hook'
@@ -381,33 +347,11 @@ function promptPayload(agent: Agent, content: ContentBlock[]): Record<string, un
 function preToolPayload(exec: ToolExecution): Record<string, unknown> {
   return { ...base(exec.agent, 'PreToolUse'), tool_name: exec.name, tool_input: exec.arguments, tool_use_id: exec.callId }
 }
-/** The text of the assistant message that requested this call, or undefined when that message had none. */
-function progressText(
-  assistant: { text: string; callIds: ReadonlySet<string> } | undefined,
-  exec: ToolExecution,
-): string | undefined {
-  if (assistant === undefined || assistant.text.trim() === '') return undefined
-  return assistant.callIds.has(exec.callId) || assistant.callIds.has(exec.rootCallId)
-    ? assistant.text
-    : undefined
+function postToolPayload(exec: ToolExecution, result: ToolExecutionResult): Record<string, unknown> {
+  return { ...base(exec.agent, 'PostToolUse'), tool_name: exec.name, tool_input: exec.arguments, tool_use_id: exec.callId, tool_response: extractTextContent(result.content) }
 }
-
-function postToolPayload(exec: ToolExecution, result: ToolExecutionResult, lastAssistantMessage?: string): Record<string, unknown> {
-  return {
-    ...base(exec.agent, 'PostToolUse'),
-    tool_name: exec.name,
-    tool_input: exec.arguments,
-    tool_use_id: exec.callId,
-    tool_response: extractTextContent(result.content),
-    ...lastAssistantMessage !== undefined ? { last_assistant_message: lastAssistantMessage } : {},
-  }
-}
-function stopPayload(agent: Agent, lastAssistantMessage?: string): Record<string, unknown> {
-  return {
-    ...base(agent, 'Stop'),
-    stop_hook_active: false,
-    ...lastAssistantMessage !== undefined ? { last_assistant_message: lastAssistantMessage } : {},
-  }
+function stopPayload(agent: Agent): Record<string, unknown> {
+  return { ...base(agent, 'Stop'), stop_hook_active: false }
 }
 /**
  * Build a SubagentStart/SubagentStop payload from the CC base (the child's
